@@ -1,0 +1,97 @@
+"""Tests de la logique sans interface : etat et detection du trait de crayon."""
+
+import json
+
+import pytest
+
+from postit import (
+    DEFAULT_H,
+    DEFAULT_W,
+    MIN_W,
+    load_state,
+    normalize_state,
+    pick_struck_row,
+    save_state,
+)
+
+ROWS = [(30, 40, 130, 60), (30, 64, 230, 84), None]
+
+
+def test_load_missing_file_gives_defaults(tmp_path):
+    state = load_state(tmp_path / "absent.json")
+    assert (state["w"], state["h"]) == (DEFAULT_W, DEFAULT_H)
+    assert state["x"] is None and state["topmost"] is True
+    assert state["tasks"] == [{"text": "", "done": False, "stroke": None}]
+
+
+def test_load_corrupt_file_gives_defaults(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("{pas du json", encoding="utf-8")
+    assert load_state(path)["tasks"] == [{"text": "", "done": False, "stroke": None}]
+
+
+def test_save_then_load_round_trip_with_accents(tmp_path):
+    path = tmp_path / "sub" / "state.json"
+    state = {
+        "x": -1200,
+        "y": 30,
+        "w": 320,
+        "h": 400,
+        "topmost": False,
+        "tasks": [
+            {"text": "tâche écrite", "done": True, "stroke": [[0, 9], [80, 11]]},
+            {"text": "autre", "done": False, "stroke": None},
+        ],
+    }
+    save_state(path, state)
+    assert load_state(path) == state
+    assert not path.with_suffix(".tmp").exists()
+    assert "tâche" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "raw", [None, [], "x", 3, {"tasks": "oops"}, {"tasks": [1, None]}]
+)
+def test_normalize_survives_garbage(raw):
+    state = normalize_state(raw)
+    assert len(state["tasks"]) == 1 and state["tasks"][0]["text"] == ""
+
+
+def test_normalize_clamps_size_and_cleans_tasks():
+    state = normalize_state(
+        {
+            "w": 5,
+            "h": "big",
+            "x": 1.7,
+            "y": True,
+            "tasks": [{"text": "a\nb", "done": 1, "stroke": [[1, 2], "bad"]}],
+        }
+    )
+    assert state["w"] == MIN_W and state["h"] == DEFAULT_H
+    assert state["x"] == 1 and state["y"] is None
+    assert state["tasks"] == [{"text": "a b", "done": True, "stroke": None}]
+    json.dumps(state)
+
+
+def test_stroke_across_line_strikes_it():
+    assert pick_struck_row([(28, 50), (70, 52), (128, 49)], ROWS) == 0
+    assert pick_struck_row([(40, 74), (120, 76), (220, 72)], ROWS) == 1
+
+
+def test_short_stroke_does_not_strike():
+    assert pick_struck_row([(30, 74), (60, 75)], ROWS) is None
+
+
+def test_stroke_outside_any_line_does_not_strike():
+    assert pick_struck_row([(30, 200), (200, 202)], ROWS) is None
+    assert pick_struck_row([(30, 100), (200, 100)], [None, None]) is None
+
+
+def test_vertical_stroke_and_single_point_do_not_strike():
+    assert pick_struck_row([(80, 10), (80, 50), (80, 120), (80, 200)], ROWS) is None
+    assert pick_struck_row([(80, 50)], ROWS) is None
+
+
+def test_wavy_stroke_mostly_on_one_line_strikes_it():
+    points = [(30, 48), (60, 55), (90, 47), (110, 62), (128, 52)]
+    assert pick_struck_row(points, ROWS) == 0

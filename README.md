@@ -1,0 +1,35 @@
+# Post-it de bureau
+
+Un post-it jaune qui reste affiché sur l'écran de Windows, par-dessus les autres fenêtres, pour noter ses tâches et les cocher.
+
+![Capture du Post-it](capture.png)
+
+## Ce que fait l'app
+
+- **Une tâche par ligne** : cliquez dans le post-it et tapez. `Entrée` crée la tâche suivante, `Retour arrière` sur une ligne vide la supprime.
+- **Case à cocher** : cliquez sur la case à gauche d'une tâche pour la marquer comme faite (elle apparaît barrée). Recliquez pour la décocher.
+- **Crayon** : cliquez sur l'icône crayon, puis tracez un trait sur une ligne à la souris ou au stylet. La tâche rayée compte comme faite et le trait reste visible. `Échap` ou un nouveau clic sur le crayon quitte ce mode.
+- **Déplacer** : glissez le bandeau du haut.
+- **Redimensionner** : glissez le coin replié, en bas à droite.
+- **Épingle** : active ou désactive « toujours au premier plan ».
+- **Croix** : ferme le post-it. Relancez-le pour le retrouver tel quel.
+- **Clic droit** : menu avec « Effacer les tâches terminées ».
+
+Les tâches, la position, la taille et l'état de l'épingle sont enregistrés automatiquement dans `%APPDATA%\PostIt\state.json`.
+
+## Lancer
+
+Il faut Windows et Python 3 (tkinter est inclus, aucune autre installation).
+
+- Double-cliquez sur **`Lancer Post-it.bat`**.
+- Pour un raccourci sur le Bureau, ou pour lancer le post-it au démarrage de Windows, double-cliquez sur **`Installer raccourcis.bat`** et choisissez 1, 2 ou 3.
+
+Une seule fenêtre s'ouvre à la fois : relancer l'app alors qu'elle tourne déjà ne fait rien.
+
+## Tests
+
+```powershell
+python -m pytest test_postit.py -q
+```
+
+Ils couvrent la sauvegarde de l'état et la détection du trait de crayon, sans ouvrir de fenêtre.
