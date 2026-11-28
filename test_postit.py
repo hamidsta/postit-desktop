@@ -13,6 +13,7 @@ from postit import (
     pick_struck_row,
     save_state,
 )
+from shadow import shadow_pixels
 
 ROWS = [(30, 40, 130, 60), (30, 64, 230, 84), None]
 
@@ -95,3 +96,21 @@ def test_vertical_stroke_and_single_point_do_not_strike():
 def test_wavy_stroke_mostly_on_one_line_strikes_it():
     points = [(30, 48), (60, 55), (90, 47), (110, 62), (128, 52)]
     assert pick_struck_row(points, ROWS) == 0
+
+
+def test_shadow_pixels_shape_and_fade():
+    w, h, r = 60, 40, 6
+    px = shadow_pixels(w, h, r, 0.5)
+    alpha = px[3::4]
+    assert len(px) == w * h * 4 and not any(px[0::4]) and not any(px[1::4])
+    assert alpha[(h // 2) * w + w // 2] == 128
+    assert alpha[0] < 3 and alpha[w - 1] == alpha[0] == alpha[(h - 1) * w]
+    middle_row = alpha[(h // 2) * w : (h // 2 + 1) * w]
+    assert list(middle_row[: w // 2]) == sorted(middle_row[: w // 2])
+    assert middle_row == middle_row[::-1]
+
+
+@pytest.mark.parametrize("args", [(0, 5, 2, 0.5), (5, 5, 0, 0.5), (5, 5, 2, 1.5)])
+def test_shadow_pixels_rejects_bad_input(args):
+    with pytest.raises(ValueError):
+        shadow_pixels(*args)

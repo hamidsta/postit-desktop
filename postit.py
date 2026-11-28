@@ -19,6 +19,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import font as tkfont
 
+from shadow import Shadow
 from tray import TrayIcon
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,13 @@ class PostIt:
         root.after(50, self._take_focus)
 
         self.hidden = False
+        self.shadow: Shadow | None = None
+        try:
+            self.shadow = Shadow(self.px(16), (self.px(2), self.px(7)), 0.4)
+        except OSError:
+            logger.exception("ombre indisponible")
+        for sequence in ("<Configure>", "<FocusIn>", "<Map>"):
+            root.bind(sequence, lambda e: self.sync_shadow(), add="+")
         self.tray: TrayIcon | None = None
         self._tray_events: list[str] = []
         try:
@@ -321,6 +329,21 @@ class PostIt:
             x = min(max(state["x"], vx), vx + vw - self.px(80))
             y = min(max(state["y"], vy), vy + vh - self.px(80))
         return f"{w}x{h}+{x}+{y}"
+
+    def sync_shadow(self) -> None:
+        """Move the soft shadow under the paper, just behind the window."""
+        if self.shadow is None or self.hidden:
+            return
+        pw, ph = self._paper()
+        try:
+            owner = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
+            self.shadow.place(
+                owner, self.root.winfo_rootx(), self.root.winfo_rooty(), pw, ph
+            )
+        except OSError:
+            logger.exception("ombre desactivee")
+            self.shadow.destroy()
+            self.shadow = None
 
     def _paper(self) -> tuple[int, int]:
         return (
@@ -374,25 +397,6 @@ class PostIt:
             return
         F = self.F
         shape = [0, 0, pw, 0, pw, ph - F, pw - F, ph, 0, ph]
-
-        def shifted(d: int) -> list[int]:
-            return [v + d for v in shape]
-
-        # ombre portee : trame sur fond transparent = ombre semi-transparente
-        c.create_polygon(
-            shifted(self.px(8)),
-            fill="#000000",
-            stipple="gray25",
-            outline="",
-            tags="paper",
-        )
-        c.create_polygon(
-            shifted(self.px(4)),
-            fill="#000000",
-            stipple="gray50",
-            outline="",
-            tags="paper",
-        )
 
         top, bottom = (255, 248, 166), (249, 222, 92)
         hdr_top, hdr_bottom = (250, 226, 104), (244, 211, 76)
@@ -827,6 +831,7 @@ class PostIt:
         self.root.attributes("-topmost", self.topmost)
         self.root.lift()
         self.hidden = False
+        self.sync_shadow()
         self._take_focus()
 
     def hide(self) -> None:
@@ -834,6 +839,8 @@ class PostIt:
         self.save()
         self.root.withdraw()
         self.hidden = True
+        if self.shadow is not None:
+            self.shadow.hide()
 
     def toggle_visible(self) -> None:
         """Show the note if hidden, hide it otherwise (tray left click)."""
@@ -863,6 +870,7 @@ class PostIt:
         """Switch "always on top" on or off."""
         self.topmost = not self.topmost
         self.root.attributes("-topmost", self.topmost)
+        self.sync_shadow()
         self.draw_header()
         self.schedule_save()
 
@@ -1001,6 +1009,8 @@ class PostIt:
         if self.tray is not None:
             self.root.after_cancel(self._tray_job)
             self.tray.remove()
+        if self.shadow is not None:
+            self.shadow.destroy()
         self.root.destroy()
 
 
