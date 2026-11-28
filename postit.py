@@ -294,7 +294,7 @@ class PostIt:
                 lambda: self._tray_events.append("left"),
                 lambda: self._tray_events.append("right"),
             )
-            root.after(80, self._poll_tray)
+            self._tray_job = root.after(80, self._poll_tray)
         except OSError:
             logger.exception("icone de notification indisponible")
 
@@ -801,7 +801,7 @@ class PostIt:
                 self.toggle_visible()
             else:
                 self.on_tray_menu()
-        self.root.after(80, self._poll_tray)
+        self._tray_job = self.root.after(80, self._poll_tray)
 
     def on_tray_menu(self) -> None:
         """Show the notification-area icon's menu at the mouse pointer."""
@@ -999,6 +999,7 @@ class PostIt:
             self.root.after_cancel(self._save_job)
         self.save()
         if self.tray is not None:
+            self.root.after_cancel(self._tray_job)
             self.tray.remove()
         self.root.destroy()
 

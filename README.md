@@ -9,6 +9,7 @@ Un post-it jaune qui reste affiché sur l'écran de Windows, par-dessus les autr
 - **Une tâche par ligne** : cliquez dans le post-it et tapez. `Entrée` crée la tâche suivante, `Retour arrière` sur une ligne vide la supprime.
 - **Case à cocher** : cliquez sur la case à gauche d'une tâche pour la marquer comme faite (elle apparaît barrée). Recliquez pour la décocher.
 - **Crayon** : cliquez sur l'icône crayon, puis tracez un trait sur une ligne à la souris ou au stylet. La tâche rayée compte comme faite et le trait reste visible. `Échap` ou un nouveau clic sur le crayon quitte ce mode.
+- **Défiler** : molette de la souris. Une petite flèche apparaît en bas (ou en haut) uniquement quand des tâches sont cachées dans ce sens ; un clic dessus fait défiler.
 - **Déplacer** : glissez le bandeau du haut.
 - **Redimensionner** : glissez le coin replié, en bas à droite.
 - **Épingle** : active ou désactive « toujours au premier plan ».
