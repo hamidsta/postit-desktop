@@ -19,6 +19,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import font as tkfont
 
+from tray import TrayIcon
+
 logger = logging.getLogger(__name__)
 
 MIN_W, MIN_H = 190, 150
@@ -280,6 +282,20 @@ class PostIt:
         c.bind("<Control-v>", self.on_paste)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(50, self._take_focus)
+
+        self.hidden = False
+        self.tray: TrayIcon | None = None
+        self._tray_events: list[str] = []
+        try:
+            self.tray = TrayIcon(
+                Path(__file__).with_name("postit.ico"),
+                "Post-it : clic pour afficher ou masquer",
+                lambda: self._tray_events.append("left"),
+                lambda: self._tray_events.append("right"),
+            )
+            root.after(80, self._poll_tray)
+        except OSError:
+            logger.exception("icone de notification indisponible")
 
     # ---- geometrie ------------------------------------------------------
 
@@ -713,8 +729,61 @@ class PostIt:
             command=self.toggle_topmost,
         )
         menu.add_separator()
-        menu.add_command(label="Fermer", command=self.close)
+        if self.tray is not None:
+            menu.add_command(
+                label="Masquer (reste près de l'horloge)", command=self.hide
+            )
+        menu.add_command(label="Quitter", command=self.close)
         menu.tk_popup(event.x_root, event.y_root)
+
+    def _poll_tray(self) -> None:
+        # Le callback Win32 de l'icone ne doit pas appeler Tk (il s'execute
+        # pendant que Tk a relache son verrou) : il depose ses clics ici.
+        while self._tray_events:
+            if self._tray_events.pop(0) == "left":
+                self.toggle_visible()
+            else:
+                self.on_tray_menu()
+        self.root.after(80, self._poll_tray)
+
+    def on_tray_menu(self) -> None:
+        """Show the notification-area icon's menu at the mouse pointer."""
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Afficher le post-it", command=self.show)
+        menu.add_command(label="Masquer le post-it", command=self.hide)
+        menu.add_command(
+            label=(
+                "Ne plus rester au premier plan"
+                if self.topmost
+                else "Rester au premier plan"
+            ),
+            command=self.toggle_topmost,
+        )
+        menu.add_separator()
+        menu.add_command(label="Quitter", command=self.close)
+        menu.tk_popup(*self.root.winfo_pointerxy())
+
+    def show(self) -> None:
+        """Show the note and bring it in front of the other windows."""
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-topmost", self.topmost)
+        self.root.lift()
+        self.hidden = False
+        self._take_focus()
+
+    def hide(self) -> None:
+        """Hide the note; it stays reachable from the notification area."""
+        self.save()
+        self.root.withdraw()
+        self.hidden = True
+
+    def toggle_visible(self) -> None:
+        """Show the note if hidden, hide it otherwise (tray left click)."""
+        if self.hidden:
+            self.show()
+        else:
+            self.hide()
 
     # ---- actions --------------------------------------------------------
 
@@ -872,6 +941,8 @@ class PostIt:
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self.save()
+        if self.tray is not None:
+            self.tray.remove()
         self.root.destroy()
 
 

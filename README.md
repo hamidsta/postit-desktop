@@ -12,8 +12,9 @@ Un post-it jaune qui reste affiché sur l'écran de Windows, par-dessus les autr
 - **Déplacer** : glissez le bandeau du haut.
 - **Redimensionner** : glissez le coin replié, en bas à droite.
 - **Épingle** : active ou désactive « toujours au premier plan ».
-- **Croix** : ferme le post-it. Relancez-le pour le retrouver tel quel.
-- **Clic droit** : menu avec « Effacer les tâches terminées ».
+- **Icône près de l'horloge** : tant que l'app tourne, une icône post-it est présente dans la zone de notification (souvent dans le petit panneau ouvert par la flèche `^`). Clic gauche : masquer ou réafficher le post-it. Clic droit : menu (afficher, masquer, premier plan, quitter).
+- **Croix** : quitte l'app (l'icône disparaît). Relancez-la pour retrouver le post-it tel quel.
+- **Clic droit sur le post-it** : menu avec « Effacer les tâches terminées » et « Masquer ».
 
 Les tâches, la position, la taille et l'état de l'épingle sont enregistrés automatiquement dans `%APPDATA%\PostIt\state.json`.
 
