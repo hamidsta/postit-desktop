@@ -239,6 +239,7 @@ class PostIt:
         self.rows: list[dict] = []
         self._drag: dict | None = None
         self._save_job: str | None = None
+        self.more = {"up": False, "down": False}
 
         self.s = max(1.0, root.winfo_fpixels("1i") / 96.0)
         self.M = self.px(10)  # marge transparente pour l'ombre
@@ -592,7 +593,64 @@ class PostIt:
             c.icursor(tid, self.pos)
         else:
             c.focus("")
+        self._draw_scroll_arrows(body_top, body_bottom)
         c.tag_raise("hdr")
+
+    def _arrow_centers(self) -> dict[str, tuple[int, int]]:
+        pw, ph = self._paper()
+        return {
+            "up": (pw // 2, self.HDR + self.px(12)),
+            "down": (pw // 2, ph - self.px(12)),
+        }
+
+    def _draw_scroll_arrows(self, body_top: float, body_bottom: float) -> None:
+        """Draw an up/down arrow only where tasks continue out of view."""
+        self.more = {
+            "up": any(r["top"] < body_top - 1 for r in self.rows),
+            "down": any(r["bottom"] > body_bottom + 1 for r in self.rows),
+        }
+        c = self.canvas
+        r, a = self.px(9), self.px(4)
+        for name, (cx, cy) in self._arrow_centers().items():
+            if not self.more[name]:
+                continue
+            d = a // 2 if name == "down" else -(a // 2)
+            c.create_oval(
+                cx - r,
+                cy - r,
+                cx + r,
+                cy + r,
+                fill="#fff6b8",
+                outline="#c9a52a",
+                tags="row",
+            )
+            c.create_line(
+                cx - a,
+                cy - d,
+                cx,
+                cy + d,
+                cx + a,
+                cy - d,
+                fill="#6b5a10",
+                width=self.px(2),
+                capstyle="round",
+                joinstyle="round",
+                tags="row",
+            )
+
+    def _scroll_arrow_at(self, x: int, y: int) -> str | None:
+        r = self.px(12)
+        for name, (cx, cy) in self._arrow_centers().items():
+            if self.more[name] and abs(x - cx) <= r and abs(y - cy) <= r:
+                return name
+        return None
+
+    def scroll_by(self, step: float) -> None:
+        """Scroll the task list by ``step`` pixels (positive = down)."""
+        body_top, body_bottom = self._body()
+        max_scroll = max(0.0, self.content_h - (body_bottom - body_top))
+        self.scroll = min(max(0.0, self.scroll + step), max_scroll)
+        self.render(ensure=False)
 
     # ---- souris ---------------------------------------------------------
 
@@ -602,7 +660,7 @@ class PostIt:
 
     def on_hover(self, event: tk.Event) -> None:
         x, y = event.x, event.y
-        if self._button_at(x, y):
+        if self._button_at(x, y) or self._scroll_arrow_at(x, y):
             cursor = "hand2"
         elif self._in_fold(x, y):
             cursor = "size_nw_se"
@@ -626,6 +684,9 @@ class PostIt:
             self.toggle_topmost()
         elif button == "pencil":
             self.toggle_pencil()
+        elif self._scroll_arrow_at(x, y):
+            step = self.px(60)
+            self.scroll_by(step if self._scroll_arrow_at(x, y) == "down" else -step)
         elif self._in_fold(x, y):
             self._drag = {
                 "kind": "resize",
@@ -705,11 +766,7 @@ class PostIt:
         self.render(ensure=False)
 
     def on_wheel(self, event: tk.Event) -> None:
-        body_top, body_bottom = self._body()
-        max_scroll = max(0.0, self.content_h - (body_bottom - body_top))
-        step = -event.delta / 120 * self.px(30)
-        self.scroll = min(max(0.0, self.scroll + step), max_scroll)
-        self.render(ensure=False)
+        self.scroll_by(-event.delta / 120 * self.px(30))
 
     def on_menu(self, event: tk.Event) -> None:
         menu = tk.Menu(self.root, tearoff=0)
