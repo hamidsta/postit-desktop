@@ -17,6 +17,7 @@ import os
 import sys
 import tkinter as tk
 from pathlib import Path
+from typing import Callable
 from tkinter import font as tkfont
 
 from shadow import Shadow
@@ -53,8 +54,70 @@ def state_dir() -> Path:
 
 
 def new_task(text: str = "") -> dict:
-    """Return a fresh, not-done task holding ``text``."""
-    return {"text": text, "done": False, "stroke": None}
+    """Return a fresh, not-done task holding ``text`` and no sub-tasks."""
+    return {"text": text, "done": False, "stroke": None, "subtasks": []}
+
+
+def _clean_task(item: dict, nested: bool) -> dict:
+    """Return a valid task built from a loaded dict (sub-tasks if ``nested``)."""
+    stroke = item.get("stroke")
+    points = None
+    if isinstance(stroke, list):
+        points = [
+            [int(p[0]), int(p[1])]
+            for p in stroke
+            if isinstance(p, (list, tuple))
+            and len(p) == 2
+            and all(isinstance(v, (int, float)) for v in p)
+        ]
+        if len(points) < 2:
+            points = None
+    subs = item.get("subtasks") if nested else None
+    return {
+        "text": str(item.get("text", "")).replace("\n", " "),
+        "done": bool(item.get("done", False)),
+        "stroke": points,
+        "subtasks": [
+            _clean_task(sub, nested=False)
+            for sub in (subs if isinstance(subs, list) else [])
+            if isinstance(sub, dict) and str(sub.get("text", "")).strip()
+        ],
+    }
+
+
+def sync_parent_done(task: dict) -> bool:
+    """Make a task's ``done`` follow its sub-tasks.
+
+    A task with at least one non-empty sub-task is done exactly when all of
+    them are done. A task without sub-tasks is left untouched.
+
+    Parameters
+    ----------
+    task : dict
+        Task with a ``subtasks`` list; modified in place.
+
+    Returns
+    -------
+    bool
+        True if ``task["done"]`` changed.
+
+    Examples
+    --------
+    >>> t = new_task("parent")
+    >>> t["subtasks"] = [dict(new_task("a"), done=True)]
+    >>> sync_parent_done(t), t["done"]
+    (True, True)
+    """
+    subs = [sub for sub in task["subtasks"] if sub["text"]]
+    if not subs:
+        return False
+    done = all(sub["done"] for sub in subs)
+    if done == task["done"]:
+        return False
+    task["done"] = done
+    if not done:
+        task["stroke"] = None
+    return True
 
 
 def normalize_state(raw: object) -> dict:
@@ -70,7 +133,7 @@ def normalize_state(raw: object) -> dict:
     dict
         Keys ``x``, ``y`` (int or None), ``w``, ``h`` (int, pixels),
         ``topmost`` (bool) and ``tasks`` (non-empty list of task dicts with
-        ``text``, ``done``, ``stroke``).
+        ``text``, ``done``, ``stroke``, ``subtasks``).
     """
     data = raw if isinstance(raw, dict) else {}
 
@@ -79,30 +142,12 @@ def normalize_state(raw: object) -> dict:
             return default
         return int(value)
 
-    tasks = []
     raw_tasks = data.get("tasks")
-    for item in raw_tasks if isinstance(raw_tasks, list) else []:
-        if not isinstance(item, dict):
-            continue
-        stroke = item.get("stroke")
-        points = None
-        if isinstance(stroke, list):
-            points = [
-                [int(p[0]), int(p[1])]
-                for p in stroke
-                if isinstance(p, (list, tuple))
-                and len(p) == 2
-                and all(isinstance(v, (int, float)) for v in p)
-            ]
-            if len(points) < 2:
-                points = None
-        tasks.append(
-            {
-                "text": str(item.get("text", "")).replace("\n", " "),
-                "done": bool(item.get("done", False)),
-                "stroke": points,
-            }
-        )
+    tasks = [
+        _clean_task(item, nested=True)
+        for item in (raw_tasks if isinstance(raw_tasks, list) else [])
+        if isinstance(item, dict)
+    ]
     return {
         "x": _int(data.get("x"), None),
         "y": _int(data.get("y"), None),
@@ -226,13 +271,46 @@ class PostIt:
         ``state.json`` location used for loading and saving.
     """
 
+    allow_subs = True
+    placeholder = "Écris une tâche…"
+
     def __init__(self, root: tk.Tk, path: Path) -> None:
-        self.root = root
         self.path = Path(path)
         state = load_state(self.path)
-        self.tasks: list[dict] = state["tasks"]
-        self.topmost: bool = state["topmost"]
+        self.subnotes: dict[int, SubNote] = {}
+        self._setup(
+            root,
+            state["tasks"],
+            state["topmost"],
+            lambda: self._initial_geometry(state),
+        )
+        root.title("Post-it")
+        self.tray: TrayIcon | None = None
+        self._tray_events: list[str] = []
+        try:
+            self.tray = TrayIcon(
+                Path(__file__).with_name("postit.ico"),
+                "Post-it : clic pour afficher ou masquer",
+                lambda: self._tray_events.append("left"),
+                lambda: self._tray_events.append("right"),
+            )
+            self._tray_job = root.after(80, self._poll_tray)
+        except OSError:
+            logger.exception("icone de notification indisponible")
+
+    def _setup(
+        self,
+        window: tk.Tk | tk.Toplevel,
+        tasks: list[dict],
+        topmost: bool,
+        geometry: Callable[[], str],
+    ) -> None:
+        """Build the note (canvas, bindings, shadow) inside ``window``."""
+        self.root = root = window
+        self.tasks = tasks
+        self.topmost = topmost
         self.pencil = False
+        self.hidden = False
         self.cur = len(self.tasks) - 1
         self.pos = len(self.tasks[self.cur]["text"])
         self.scroll = 0.0
@@ -243,19 +321,20 @@ class PostIt:
         self.more = {"up": False, "down": False}
 
         self.s = max(1.0, root.winfo_fpixels("1i") / 96.0)
-        self.M = self.px(10)  # marge transparente pour l'ombre
+        self.M = self.px(10)  # marge transparente a droite et en bas
         self.HDR = self.px(26)
         self.F = self.px(26)  # coin replie
         self.PAD = self.px(10)
         self.BOX = self.px(14)
         self.TX = self.PAD + self.BOX + self.px(8)
+        self.SUBW = self.px(46)  # colonne de l'icone des sous-taches
 
         self.font = tkfont.Font(family="Segoe Print", size=11)
         self.font_done = tkfont.Font(family="Segoe Print", size=11, overstrike=1)
         self.icon_font = tkfont.Font(family="Segoe MDL2 Assets", size=10)
+        self.small_font = tkfont.Font(family="Segoe UI", size=8)
         self.line_h = self.font.metrics("linespace")
 
-        root.title("Post-it")
         root.overrideredirect(True)
         root.configure(bg=KEY_COLOR)
         root.attributes("-transparentcolor", KEY_COLOR)
@@ -270,7 +349,7 @@ class PostIt:
         )
         self.canvas.pack(fill="both", expand=True)
 
-        root.geometry(self._initial_geometry(state))
+        root.geometry(geometry())
 
         c = self.canvas
         c.bind("<Configure>", lambda e: self.redraw())
@@ -285,7 +364,6 @@ class PostIt:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(50, self._take_focus)
 
-        self.hidden = False
         self.shadow: Shadow | None = None
         try:
             self.shadow = Shadow(self.px(16), (self.px(2), self.px(7)), 0.4)
@@ -293,18 +371,6 @@ class PostIt:
             logger.exception("ombre indisponible")
         for sequence in ("<Configure>", "<FocusIn>", "<Map>"):
             root.bind(sequence, lambda e: self.sync_shadow(), add="+")
-        self.tray: TrayIcon | None = None
-        self._tray_events: list[str] = []
-        try:
-            self.tray = TrayIcon(
-                Path(__file__).with_name("postit.ico"),
-                "Post-it : clic pour afficher ou masquer",
-                lambda: self._tray_events.append("left"),
-                lambda: self._tray_events.append("right"),
-            )
-            self._tray_job = root.after(80, self._poll_tray)
-        except OSError:
-            logger.exception("icone de notification indisponible")
 
     # ---- geometrie ------------------------------------------------------
 
@@ -464,16 +530,25 @@ class PostIt:
             c.create_text(
                 bx, by, text=glyphs[name], font=self.icon_font, fill=color, tags="hdr"
             )
-        if self.pencil:
+        title = "Crayon : rayez une ligne" if self.pencil else self.title_text()
+        if title:
+            leftmost = min(bx for bx, _ in self._buttons().values())
+            limit = leftmost - self.px(16) - self.PAD
+            while len(title) > 2 and self.small_font.measure(title) > limit:
+                title = title[:-2] + "…"
             c.create_text(
                 self.PAD,
                 self.HDR // 2,
                 anchor="w",
-                text="Crayon : rayez une ligne",
+                text=title,
                 fill="#8a5a10",
-                font=("Segoe UI", 8),
+                font=self.small_font,
                 tags="hdr",
             )
+
+    def title_text(self) -> str:
+        """Return the text shown at the left of the header (none here)."""
+        return ""
 
     def render(self, ensure: bool = True) -> None:
         """Lay out and draw the task lines.
@@ -487,7 +562,8 @@ class PostIt:
         c.delete("row")
         pw, _ = self._paper()
         body_top, body_bottom = self._body()
-        wrap = max(self.px(40), pw - self.TX - self.PAD)
+        wrap = pw - self.TX - self.PAD - (self.SUBW if self.allow_subs else 0)
+        wrap = max(self.px(40), wrap)
         gap = self.px(4)
         self.rows = []
         y = body_top - self.scroll
@@ -530,6 +606,8 @@ class PostIt:
                     outline="#8a7422",
                     tags="row",
                 )
+                if self.allow_subs and task["text"]:
+                    self._draw_sub_icon(task, top, pw)
                 if task["done"]:
                     b = self.BOX
                     c.create_line(
@@ -572,7 +650,7 @@ class PostIt:
                 self.TX + self.px(4),
                 self.rows[0]["top"],
                 anchor="nw",
-                text="Écris une tâche…",
+                text=self.placeholder,
                 font=self.font,
                 fill="#cdb650",
                 tags="row",
@@ -599,6 +677,47 @@ class PostIt:
             c.focus("")
         self._draw_scroll_arrows(body_top, body_bottom)
         c.tag_raise("hdr")
+        for note in list(self.subnotes.values()):
+            if any(task is note.task for task in self.tasks):
+                note.draw_header()  # le titre suit le texte de la tache
+            else:
+                note.close()  # la tache a ete supprimee
+
+    def _sub_icon_x(self) -> int:
+        return self._paper()[0] - self.PAD - self.px(8)
+
+    def _draw_sub_icon(self, task: dict, top: float, pw: int) -> None:
+        """Draw the sub-task notebook icon (and its done/total count)."""
+        c = self.canvas
+        subs = [sub for sub in task["subtasks"] if sub["text"]]
+        x, cy = self._sub_icon_x(), top + self.line_h / 2
+        used = bool(subs) or id(task) in self.subnotes
+        c.create_text(
+            x,
+            cy,
+            text="\ue70b",
+            font=self.icon_font,
+            fill="#6b5a10" if used else "#cdb650",
+            tags="row",
+        )
+        if subs:
+            done = sum(1 for sub in subs if sub["done"])
+            c.create_text(
+                x - self.px(11),
+                cy,
+                anchor="e",
+                text=f"{done}/{len(subs)}",
+                font=self.small_font,
+                fill="#8a7422",
+                tags="row",
+            )
+
+    def _on_sub_icon(self, x: int, y: int) -> int | None:
+        """Return the row whose sub-task icon is at ``(x, y)``, if any."""
+        if not self.allow_subs or x < self._sub_icon_x() - self.px(12):
+            return None
+        i = self._row_at(y)
+        return i if i is not None and self.tasks[i]["text"] else None
 
     def _arrow_centers(self) -> dict[str, tuple[int, int]]:
         pw, ph = self._paper()
@@ -672,7 +791,7 @@ class PostIt:
             cursor = "fleur"
         elif self.pencil:
             cursor = "pencil"
-        elif x < self.TX - self.px(4):
+        elif x < self.TX - self.px(4) or self._on_sub_icon(x, y) is not None:
             cursor = "hand2"
         else:
             cursor = "xterm"
@@ -728,6 +847,9 @@ class PostIt:
         elif x < self.TX - self.px(4):
             self.toggle_done(i)
             return
+        elif self._on_sub_icon(x, y) is not None:
+            self.open_sub(i)
+            return
         else:
             self.cur = i
             self.pos = self.canvas.index(self.rows[i]["tid"], f"@{x},{y}")
@@ -767,6 +889,7 @@ class PostIt:
             self.tasks[i]["stroke"] = [
                 [int(x - self.TX), int(y - top)] for x, y in points
             ]
+            self._after_done_change(self.tasks[i])
         self.render(ensure=False)
 
     def on_wheel(self, event: tk.Event) -> None:
@@ -836,6 +959,8 @@ class PostIt:
 
     def hide(self) -> None:
         """Hide the note; it stays reachable from the notification area."""
+        for note in list(self.subnotes.values()):
+            note.close()
         self.save()
         self.root.withdraw()
         self.hidden = True
@@ -857,8 +982,46 @@ class PostIt:
         task["done"] = not task["done"]
         if not task["done"]:
             task["stroke"] = None
+        self._after_done_change(task)
         self.render(ensure=False)
         self.schedule_save()
+
+    def _after_done_change(self, task: dict) -> None:
+        """Checking or unchecking a task does the same to all its sub-tasks."""
+        for sub in task["subtasks"]:
+            sub["done"] = task["done"]
+            if not sub["done"]:
+                sub["stroke"] = None
+        note = self.subnotes.get(id(task))
+        if note is not None:
+            note.render(ensure=False)
+
+    def sub_changed(self, task: dict) -> None:
+        """Called when sub-tasks of ``task`` changed: sync, redraw, save."""
+        sync_parent_done(task)
+        self.render(ensure=False)
+        self.schedule_save()
+
+    def open_sub(self, i: int) -> None:
+        """Open (or bring forward) the sub-task notebook of task ``i``."""
+        task = self.tasks[i]
+        note = self.subnotes.get(id(task))
+        if note is not None:
+            note.root.lift()
+            note._take_focus()
+            return
+        w, h, gap = self.px(270), self.px(230), self.px(14)
+        try:
+            gm = ctypes.windll.user32.GetSystemMetrics
+            left, upper = gm(76), gm(77)
+        except (AttributeError, OSError):
+            left, upper = 0, 0
+        x = self.root.winfo_rootx() - gap - (w - self.M)
+        if x < left:  # pas de place a gauche : a droite du post-it
+            x = self.root.winfo_rootx() + self._paper()[0] + gap
+        y = max(upper, self.root.winfo_rooty() + int(self.rows[i]["top"]) - self.HDR)
+        self.subnotes[id(task)] = SubNote(self, task, f"{w}x{h}+{x}+{y}")
+        self.render(ensure=False)
 
     def toggle_pencil(self) -> None:
         """Switch the pencil (strike-through) mode on or off."""
@@ -911,6 +1074,7 @@ class PostIt:
                 else:
                     pos = len(prev["text"])
                     prev["text"] += text
+                    prev["subtasks"] += task["subtasks"]
                     del self.tasks[self.cur]
                 self.cur -= 1
         elif key == "Delete":
@@ -918,6 +1082,7 @@ class PostIt:
                 task["text"] = text[:pos] + text[pos + 1 :]
             elif self.cur < len(self.tasks) - 1:
                 task["text"] += self.tasks[self.cur + 1]["text"]
+                task["subtasks"] += self.tasks[self.cur + 1]["subtasks"]
                 del self.tasks[self.cur + 1]
         elif key == "Left":
             if pos > 0:
@@ -1003,6 +1168,8 @@ class PostIt:
 
     def close(self) -> None:
         """Save and close the note."""
+        for note in list(self.subnotes.values()):
+            note.close()
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self.save()
@@ -1012,6 +1179,82 @@ class PostIt:
         if self.shadow is not None:
             self.shadow.destroy()
         self.root.destroy()
+
+
+class SubNote(PostIt):
+    """Small notebook holding the sub-tasks of one task of the main note.
+
+    It edits ``task["subtasks"]`` in place. Every change is reported to the
+    parent note, which checks the task once all its sub-tasks are done and
+    saves the state.
+
+    Parameters
+    ----------
+    parent : PostIt
+        The main note owning ``task``.
+    task : dict
+        The task whose sub-tasks are edited.
+    geometry : str
+        Tk geometry string (``WxH+X+Y``) of the notebook window.
+    """
+
+    allow_subs = False
+    placeholder = "Écris une sous-tâche…"
+
+    def __init__(self, parent: PostIt, task: dict, geometry: str) -> None:
+        self.parent, self.task = parent, task
+        self.subnotes = {}
+        self.tray = None
+        if not task["subtasks"]:
+            task["subtasks"].append(new_task())
+        self._setup(tk.Toplevel(parent.root), task["subtasks"], True, lambda: geometry)
+        self.root.title("Post-it : sous-tâches")
+
+    def _buttons(self) -> dict[str, tuple[int, int]]:
+        pw, _ = self._paper()
+        cy = self.HDR // 2
+        return {"close": (pw - self.px(16), cy), "pencil": (pw - self.px(42), cy)}
+
+    def title_text(self) -> str:
+        """Return the parent task's text, shown in the header."""
+        return self.task["text"]
+
+    def on_menu(self, event: tk.Event) -> None:
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(
+            label="Effacer les sous-tâches terminées", command=self.clear_done
+        )
+        menu.add_command(
+            label=(
+                "Mode crayon : désactiver" if self.pencil else "Mode crayon : activer"
+            ),
+            command=self.toggle_pencil,
+        )
+        menu.add_separator()
+        menu.add_command(label="Fermer le carnet", command=self.close)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def schedule_save(self) -> None:
+        """Report the change to the parent note (which syncs and saves)."""
+        self.parent.sub_changed(self.task)
+
+    def save(self) -> None:
+        """Save through the parent note."""
+        self.parent.save()
+
+    def hide(self) -> None:
+        """A notebook is not hidden, it is closed."""
+        self.close()
+
+    def close(self) -> None:
+        """Drop empty sub-tasks, close the notebook and update the parent."""
+        if self.parent.subnotes.pop(id(self.task), None) is None:
+            return
+        self.task["subtasks"][:] = [sub for sub in self.tasks if sub["text"]]
+        if self.shadow is not None:
+            self.shadow.destroy()
+        self.root.destroy()
+        self.parent.sub_changed(self.task)
 
 
 def _already_running() -> bool:

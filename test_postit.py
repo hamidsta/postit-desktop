@@ -9,9 +9,11 @@ from postit import (
     DEFAULT_W,
     MIN_W,
     load_state,
+    new_task,
     normalize_state,
     pick_struck_row,
     save_state,
+    sync_parent_done,
 )
 from shadow import shadow_pixels
 
@@ -22,13 +24,17 @@ def test_load_missing_file_gives_defaults(tmp_path):
     state = load_state(tmp_path / "absent.json")
     assert (state["w"], state["h"]) == (DEFAULT_W, DEFAULT_H)
     assert state["x"] is None and state["topmost"] is True
-    assert state["tasks"] == [{"text": "", "done": False, "stroke": None}]
+    assert state["tasks"] == [
+        {"text": "", "done": False, "stroke": None, "subtasks": []}
+    ]
 
 
 def test_load_corrupt_file_gives_defaults(tmp_path):
     path = tmp_path / "state.json"
     path.write_text("{pas du json", encoding="utf-8")
-    assert load_state(path)["tasks"] == [{"text": "", "done": False, "stroke": None}]
+    assert load_state(path)["tasks"] == [
+        {"text": "", "done": False, "stroke": None, "subtasks": []}
+    ]
 
 
 def test_save_then_load_round_trip_with_accents(tmp_path):
@@ -40,8 +46,13 @@ def test_save_then_load_round_trip_with_accents(tmp_path):
         "h": 400,
         "topmost": False,
         "tasks": [
-            {"text": "tâche écrite", "done": True, "stroke": [[0, 9], [80, 11]]},
-            {"text": "autre", "done": False, "stroke": None},
+            {
+                "text": "tâche écrite",
+                "done": True,
+                "stroke": [[0, 9], [80, 11]],
+                "subtasks": [],
+            },
+            {"text": "autre", "done": False, "stroke": None, "subtasks": []},
         ],
     }
     save_state(path, state)
@@ -70,7 +81,9 @@ def test_normalize_clamps_size_and_cleans_tasks():
     )
     assert state["w"] == MIN_W and state["h"] == DEFAULT_H
     assert state["x"] == 1 and state["y"] is None
-    assert state["tasks"] == [{"text": "a b", "done": True, "stroke": None}]
+    assert state["tasks"] == [
+        {"text": "a b", "done": True, "stroke": None, "subtasks": []}
+    ]
     json.dumps(state)
 
 
@@ -114,3 +127,67 @@ def test_shadow_pixels_shape_and_fade():
 def test_shadow_pixels_rejects_bad_input(args):
     with pytest.raises(ValueError):
         shadow_pixels(*args)
+
+
+def _parent(*done_flags, parent_done=False):
+    task = new_task("parent")
+    task["done"] = parent_done
+    task["subtasks"] = [
+        dict(new_task(f"sub {i}"), done=d) for i, d in enumerate(done_flags)
+    ]
+    return task
+
+
+def test_parent_done_when_all_subtasks_done():
+    task = _parent(True, True)
+    assert sync_parent_done(task) is True and task["done"] is True
+    assert sync_parent_done(task) is False
+
+
+def test_parent_not_done_while_a_subtask_remains():
+    task = _parent(True, False)
+    assert sync_parent_done(task) is False and task["done"] is False
+
+
+def test_parent_unchecked_and_unstruck_when_a_subtask_reopens():
+    task = _parent(True, False, parent_done=True)
+    task["stroke"] = [[0, 1], [9, 1]]
+    assert sync_parent_done(task) is True
+    assert task["done"] is False and task["stroke"] is None
+
+
+def test_parent_untouched_without_real_subtasks():
+    for subs in ([], [new_task("")]):
+        task = new_task("seule")
+        task["done"], task["subtasks"] = True, subs
+        assert sync_parent_done(task) is False and task["done"] is True
+
+
+def test_subtasks_survive_save_and_load(tmp_path):
+    path = tmp_path / "state.json"
+    task = _parent(True, False)
+    state = {"x": 1, "y": 2, "w": 300, "h": 300, "topmost": True, "tasks": [task]}
+    save_state(path, state)
+    assert load_state(path) == state
+
+
+def test_normalize_cleans_subtasks():
+    raw = {
+        "tasks": [
+            {
+                "text": "p",
+                "subtasks": [
+                    {"text": "ok", "done": 1, "subtasks": [{"text": "trop profond"}]},
+                    {"text": "  "},
+                    "bad",
+                    3,
+                ],
+            },
+            {"text": "q", "subtasks": "oops"},
+        ]
+    }
+    tasks = normalize_state(raw)["tasks"]
+    assert tasks[0]["subtasks"] == [
+        {"text": "ok", "done": True, "stroke": None, "subtasks": []}
+    ]
+    assert tasks[1]["subtasks"] == []
