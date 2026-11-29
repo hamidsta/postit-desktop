@@ -46,6 +46,7 @@ def test_save_then_load_round_trip_with_accents(tmp_path):
         "w": 320,
         "h": 400,
         "topmost": False,
+        "desktop": False,
         "tasks": [
             {
                 "text": "tâche écrite",
@@ -167,7 +168,15 @@ def test_parent_untouched_without_real_subtasks():
 def test_subtasks_survive_save_and_load(tmp_path):
     path = tmp_path / "state.json"
     task = _parent(True, False)
-    state = {"x": 1, "y": 2, "w": 300, "h": 300, "topmost": True, "tasks": [task]}
+    state = {
+        "x": 1,
+        "y": 2,
+        "w": 300,
+        "h": 300,
+        "topmost": True,
+        "desktop": False,
+        "tasks": [task],
+    }
     save_state(path, state)
     assert load_state(path) == state
 
@@ -202,3 +211,11 @@ def test_tasks_as_text_marks_done_and_indents_subtasks():
         "[x] fait\n[ ] parent\n    [x] sub 0\n    [ ] sub 1"
     )
     assert tasks_as_text([new_task("")]) == ""
+
+
+def test_desktop_pin_is_kept_and_excludes_topmost():
+    assert normalize_state({})["desktop"] is False
+    state = normalize_state({"topmost": True, "desktop": True})
+    assert state["desktop"] is True and state["topmost"] is False
+    state = normalize_state({"topmost": False})
+    assert state["desktop"] is False and state["topmost"] is False

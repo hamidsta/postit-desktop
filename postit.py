@@ -162,7 +162,8 @@ def normalize_state(raw: object) -> dict:
     -------
     dict
         Keys ``x``, ``y`` (int or None), ``w``, ``h`` (int, pixels),
-        ``topmost`` (bool) and ``tasks`` (non-empty list of task dicts with
+        ``topmost`` and ``desktop`` (bool, never both true) and ``tasks``
+        (non-empty list of task dicts with
         ``text``, ``done``, ``stroke``, ``subtasks``).
     """
     data = raw if isinstance(raw, dict) else {}
@@ -172,6 +173,8 @@ def normalize_state(raw: object) -> dict:
             return default
         return int(value)
 
+    desktop = bool(data.get("desktop", False))
+    topmost = bool(data.get("topmost", True)) and not desktop
     raw_tasks = data.get("tasks")
     tasks = [
         _clean_task(item, nested=True)
@@ -183,7 +186,8 @@ def normalize_state(raw: object) -> dict:
         "y": _int(data.get("y"), None),
         "w": max(MIN_W, _int(data.get("w"), DEFAULT_W) or DEFAULT_W),
         "h": max(MIN_H, _int(data.get("h"), DEFAULT_H) or DEFAULT_H),
-        "topmost": bool(data.get("topmost", True)),
+        "topmost": topmost,
+        "desktop": desktop,
         "tasks": tasks or [new_task()],
     }
 
@@ -315,6 +319,8 @@ class PostIt:
             lambda: self._initial_geometry(state),
         )
         root.title("Post-it")
+        self.desktop = state["desktop"]
+        root.after(150, self._apply_pin)
         self.tray: TrayIcon | None = None
         self._tray_events: list[str] = []
         try:
@@ -339,6 +345,8 @@ class PostIt:
         self.root = root = window
         self.tasks = tasks
         self.topmost = topmost
+        self.desktop = False  # epingle en arriere-plan
+        self._back_job: str | None = None
         self.pencil = False
         self.hidden = False
         self.cur = len(self.tasks) - 1
@@ -407,8 +415,9 @@ class PostIt:
             self.shadow = Shadow(self.px(16), (self.px(2), self.px(7)), 0.4)
         except OSError:
             logger.exception("ombre indisponible")
-        for sequence in ("<Configure>", "<FocusIn>", "<Map>"):
+        for sequence in ("<Configure>", "<Map>"):
             root.bind(sequence, lambda e: self.sync_shadow(), add="+")
+        root.bind("<FocusIn>", lambda e: self._apply_pin(), add="+")
 
     # ---- geometrie ------------------------------------------------------
 
@@ -550,7 +559,8 @@ class PostIt:
         c.delete("hdr")
         r = self.px(11)
         glyphs = {"pencil": "", "pin": "", "close": ""}
-        active = {"pencil": self.pencil, "pin": self.topmost, "close": False}
+        pinned = self.topmost or self.desktop
+        active = {"pencil": self.pencil, "pin": pinned, "close": False}
         for name, (bx, by) in self._buttons().items():
             if active[name]:
                 c.create_oval(
@@ -558,12 +568,14 @@ class PostIt:
                     by - r,
                     bx + r,
                     by + r,
-                    fill="#fff6b8",
+                    fill="#c79d1c" if name == "pin" and self.desktop else "#fff6b8",
                     outline="#c9a52a",
                     tags="hdr",
                 )
             color = "#b8322a" if (name == "pencil" and self.pencil) else "#6b5a10"
-            if name == "pin" and not self.topmost:
+            if name == "pin" and self.desktop:
+                color = "#fffbe0"
+            elif name == "pin" and not self.topmost:
                 color = "#b79d3a"
             c.create_text(
                 bx, by, text=glyphs[name], font=self.icon_font, fill=color, tags="hdr"
@@ -847,7 +859,7 @@ class PostIt:
         if button == "close":
             self.close()
         elif button == "pin":
-            self.toggle_topmost()
+            self.cycle_pin()
         elif button == "pencil":
             self.toggle_pencil()
         elif self._scroll_arrow_at(x, y):
@@ -901,11 +913,23 @@ class PostIt:
         self.render()
 
     def on_double_click(self, event: tk.Event) -> None:
-        """Select the whole line under the pointer."""
-        if self.pencil or event.y < self.HDR or event.x < self.TX - self.px(4):
-            return
-        i = self._row_at(event.y)
-        if i is None or self._on_sub_icon(event.x, event.y) is not None:
+        """Select the whole line under the pointer.
+
+        Anywhere else (buttons, checkbox, header, corner) the second click
+        of a quick pair is handled as an ordinary click.
+        """
+        x, y = event.x, event.y
+        i = self._row_at(y)
+        on_text = (
+            not self.pencil
+            and i is not None
+            and x >= self.TX - self.px(4)
+            and self._on_sub_icon(x, y) is None
+            and self._scroll_arrow_at(x, y) is None
+            and not self._in_fold(x, y)
+        )
+        if not on_text:
+            self.on_press(event)
             return
         self.cur = i
         self.select_line()
@@ -968,14 +992,7 @@ class PostIt:
             ),
             command=self.toggle_pencil,
         )
-        menu.add_command(
-            label=(
-                "Ne plus rester au premier plan"
-                if self.topmost
-                else "Rester au premier plan"
-            ),
-            command=self.toggle_topmost,
-        )
+        self._add_pin_items(menu)
         menu.add_separator()
         if self.tray is not None:
             menu.add_command(
@@ -999,14 +1016,7 @@ class PostIt:
         menu = tk.Menu(self.root, tearoff=0)
         menu.add_command(label="Afficher le post-it", command=self.show)
         menu.add_command(label="Masquer le post-it", command=self.hide)
-        menu.add_command(
-            label=(
-                "Ne plus rester au premier plan"
-                if self.topmost
-                else "Rester au premier plan"
-            ),
-            command=self.toggle_topmost,
-        )
+        self._add_pin_items(menu)
         menu.add_separator()
         menu.add_command(label="Quitter", command=self.close)
         menu.tk_popup(*self.root.winfo_pointerxy())
@@ -1018,7 +1028,7 @@ class PostIt:
         self.root.attributes("-topmost", self.topmost)
         self.root.lift()
         self.hidden = False
-        self.sync_shadow()
+        self._apply_pin()
         self._take_focus()
 
     def hide(self) -> None:
@@ -1093,13 +1103,76 @@ class PostIt:
         self.draw_header()
         self.render(ensure=False)
 
-    def toggle_topmost(self) -> None:
-        """Switch "always on top" on or off."""
-        self.topmost = not self.topmost
-        self.root.attributes("-topmost", self.topmost)
-        self.sync_shadow()
+    def pin_mode(self) -> str:
+        """Return ``"top"``, ``"desktop"`` or ``"none"``."""
+        return "top" if self.topmost else ("desktop" if self.desktop else "none")
+
+    def set_pin(self, mode: str) -> None:
+        """Pin the note on top, pin it to the desktop, or unpin it.
+
+        Parameters
+        ----------
+        mode : {"top", "desktop", "none"}
+            ``"top"`` keeps the note above every window, ``"desktop"`` keeps
+            it behind every window (stuck on the desktop), ``"none"`` makes
+            it an ordinary window.
+
+        Raises
+        ------
+        ValueError
+            If ``mode`` is not one of the three values.
+        """
+        if mode not in ("top", "desktop", "none"):
+            raise ValueError(f"mode d'epingle inconnu : {mode!r}")
+        self.topmost, self.desktop = mode == "top", mode == "desktop"
+        self._apply_pin()
+        self.root.after(120, self.sync_shadow)  # une fois la pile a jour
         self.draw_header()
         self.schedule_save()
+
+    def cycle_pin(self) -> None:
+        """Pin button: on top, then on the desktop, then unpinned."""
+        order = ("top", "desktop", "none")
+        self.set_pin(order[(order.index(self.pin_mode()) + 1) % 3])
+
+    def _apply_pin(self) -> None:
+        """Apply the pin mode to the window stack, then move the shadow.
+
+        Sending the window to the back is deferred and done once: doing it
+        inside the event that Windows raises for it would loop forever.
+        """
+        if self.hidden:
+            return
+        if bool(self.root.attributes("-topmost")) != self.topmost:
+            self.root.attributes("-topmost", self.topmost)
+        if self.desktop and self._back_job is None:
+            self._back_job = self.root.after(40, self._send_to_back)
+        self.sync_shadow()
+
+    def _send_to_back(self) -> None:
+        self._back_job = None
+        if not self.desktop or self.hidden:
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetAncestor(self.root.winfo_id(), 2)
+            # HWND_BOTTOM ; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        except (AttributeError, OSError):
+            logger.exception("mise en arriere-plan impossible")
+        self.sync_shadow()
+
+    def _add_pin_items(self, menu: tk.Menu) -> None:
+        mode = self.pin_mode()
+        for value, label in (
+            ("top", "Épingler au premier plan"),
+            ("desktop", "Épingler en arrière-plan (bureau)"),
+            ("none", "Ne pas épingler"),
+        ):
+            menu.add_command(
+                label=("✓ " if value == mode else "    ") + label,
+                command=lambda v=value: self.set_pin(v),
+            )
 
     def clear_done(self) -> None:
         """Remove every task marked as done."""
@@ -1303,6 +1376,7 @@ class PostIt:
             "w": self.root.winfo_width(),
             "h": self.root.winfo_height(),
             "topmost": self.topmost,
+            "desktop": self.desktop,
             "tasks": self.tasks,
         }
 
@@ -1324,6 +1398,8 @@ class PostIt:
         """Save and close the note."""
         for note in list(self.subnotes.values()):
             note.close()
+        if self._back_job is not None:
+            self.root.after_cancel(self._back_job)
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self.save()

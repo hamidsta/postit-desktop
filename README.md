@@ -14,7 +14,7 @@ Un post-it jaune qui reste affiché sur l'écran de Windows, par-dessus les autr
 - **Défiler** : molette de la souris. Une petite flèche apparaît en bas (ou en haut) uniquement quand des tâches sont cachées dans ce sens ; un clic dessus fait défiler.
 - **Déplacer** : glissez le bandeau du haut.
 - **Redimensionner** : glissez le coin replié, en bas à droite.
-- **Épingle** : active ou désactive « toujours au premier plan ».
+- **Épingle** : chaque clic passe au mode suivant. *Premier plan* (rond clair) : le post-it reste au-dessus de toutes les fenêtres. *Arrière-plan* (rond foncé) : il reste collé sur le bureau, derrière toutes les fenêtres, à l'endroit où vous l'avez posé. *Non épinglé* (épingle pâle) : il se comporte comme une fenêtre ordinaire. Le mode est aussi dans le menu du clic droit et il est mémorisé.
 - **Icône près de l'horloge** : tant que l'app tourne, une icône post-it est présente dans la zone de notification (souvent dans le petit panneau ouvert par la flèche `^`). Clic gauche : masquer ou réafficher le post-it. Clic droit : menu (afficher, masquer, premier plan, quitter).
 - **Croix** : quitte l'app (l'icône disparaît). Relancez-la pour retrouver le post-it tel quel.
 - **Clic droit sur le post-it** : menu avec « Effacer les tâches terminées » et « Masquer ».
