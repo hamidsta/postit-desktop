@@ -14,6 +14,7 @@ from postit import (
     pick_struck_row,
     save_state,
     sync_parent_done,
+    tasks_as_text,
 )
 from shadow import shadow_pixels
 
@@ -191,3 +192,13 @@ def test_normalize_cleans_subtasks():
         {"text": "ok", "done": True, "stroke": None, "subtasks": []}
     ]
     assert tasks[1]["subtasks"] == []
+
+
+def test_tasks_as_text_marks_done_and_indents_subtasks():
+    parent = _parent(True, False, parent_done=False)
+    parent["subtasks"].append(new_task(""))
+    tasks = [dict(new_task("fait"), done=True), new_task(""), parent]
+    assert tasks_as_text(tasks) == (
+        "[x] fait\n[ ] parent\n    [x] sub 0\n    [ ] sub 1"
+    )
+    assert tasks_as_text([new_task("")]) == ""

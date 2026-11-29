@@ -85,6 +85,36 @@ def _clean_task(item: dict, nested: bool) -> dict:
     }
 
 
+def tasks_as_text(tasks: list[dict]) -> str:
+    """Format tasks (and their sub-tasks) as plain text for the clipboard.
+
+    Parameters
+    ----------
+    tasks : list of dict
+        Tasks as stored in the state; empty ones are skipped.
+
+    Returns
+    -------
+    str
+        One ``[x] text`` or ``[ ] text`` line per task, sub-tasks indented
+        by four spaces.
+
+    Examples
+    --------
+    >>> tasks_as_text([dict(new_task("a"), done=True), new_task("b")])
+    '[x] a\n[ ] b'
+    """
+    lines = []
+    for task in tasks:
+        if not task["text"]:
+            continue
+        lines.append(f"[{'x' if task['done'] else ' '}] {task['text']}")
+        for sub in task["subtasks"]:
+            if sub["text"]:
+                lines.append(f"    [{'x' if sub['done'] else ' '}] {sub['text']}")
+    return "\n".join(lines)
+
+
 def sync_parent_done(task: dict) -> bool:
     """Make a task's ``done`` follow its sub-tasks.
 
@@ -313,6 +343,7 @@ class PostIt:
         self.hidden = False
         self.cur = len(self.tasks) - 1
         self.pos = len(self.tasks[self.cur]["text"])
+        self.anchor: int | None = None  # autre bout de la selection
         self.scroll = 0.0
         self.content_h = 0.0
         self.rows: list[dict] = []
@@ -346,6 +377,9 @@ class PostIt:
             bd=0,
             insertbackground=INK,
             insertwidth=self.px(2),
+            selectbackground="#e9b62f",
+            selectforeground=INK,
+            selectborderwidth=0,
         )
         self.canvas.pack(fill="both", expand=True)
 
@@ -361,6 +395,10 @@ class PostIt:
         c.bind("<MouseWheel>", self.on_wheel)
         c.bind("<Key>", self.on_key)
         c.bind("<Control-v>", self.on_paste)
+        c.bind("<Control-c>", lambda e: self.copy())
+        c.bind("<Control-x>", lambda e: self.cut())
+        c.bind("<Control-a>", lambda e: self.select_line())
+        c.bind("<Double-Button-1>", self.on_double_click)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(50, self._take_focus)
 
@@ -670,9 +708,14 @@ class PostIt:
                 self.render(ensure=False)
                 return
         tid = self.rows[self.cur]["tid"]
+        c.select_clear()
         if tid is not None and not self.pencil:
             c.focus(tid)
             c.icursor(tid, self.pos)
+            span = self._selection()
+            if span is not None:
+                c.select_from(tid, span[0])
+                c.select_to(tid, span[1] - 1)
         else:
             c.focus("")
         self._draw_scroll_arrows(body_top, body_bottom)
@@ -853,7 +896,19 @@ class PostIt:
         else:
             self.cur = i
             self.pos = self.canvas.index(self.rows[i]["tid"], f"@{x},{y}")
+            self._drag = {"kind": "select", "anchor": self.pos}
+        self.anchor = None
         self.render()
+
+    def on_double_click(self, event: tk.Event) -> None:
+        """Select the whole line under the pointer."""
+        if self.pencil or event.y < self.HDR or event.x < self.TX - self.px(4):
+            return
+        i = self._row_at(event.y)
+        if i is None or self._on_sub_icon(event.x, event.y) is not None:
+            return
+        self.cur = i
+        self.select_line()
 
     def on_drag(self, event: tk.Event) -> None:
         d = self._drag
@@ -865,6 +920,12 @@ class PostIt:
             w = max(self.px(MIN_W), d["w"] + event.x_root - d["sx"])
             h = max(self.px(MIN_H), d["h"] + event.y_root - d["sy"])
             self.root.geometry(f"{w}x{h}")
+        elif d["kind"] == "select":
+            tid = self.rows[self.cur]["tid"]
+            if tid is not None:
+                self.pos = self.canvas.index(tid, f"@{event.x},{event.y}")
+                self.anchor = d["anchor"]
+                self.render(ensure=False)
         else:
             lx, ly = d["points"][-1]
             if abs(event.x - lx) + abs(event.y - ly) >= self.px(3):
@@ -875,6 +936,8 @@ class PostIt:
     def on_release(self, event: tk.Event) -> None:
         d, self._drag = self._drag, None
         if d is None:
+            return
+        if d["kind"] == "select":
             return
         if d["kind"] == "draw":
             self._finish_stroke(d["points"])
@@ -897,6 +960,7 @@ class PostIt:
 
     def on_menu(self, event: tk.Event) -> None:
         menu = tk.Menu(self.root, tearoff=0)
+        self._add_clipboard_items(menu)
         menu.add_command(label="Effacer les tâches terminées", command=self.clear_done)
         menu.add_command(
             label=(
@@ -1048,6 +1112,73 @@ class PostIt:
 
     # ---- clavier --------------------------------------------------------
 
+    def _selection(self) -> tuple[int, int] | None:
+        """Return the selected ``(start, end)`` range of the current line."""
+        if self.anchor is None:
+            return None
+        size = len(self.tasks[self.cur]["text"])
+        a, b = sorted((min(self.anchor, size), min(self.pos, size)))
+        return (a, b) if a < b else None
+
+    def _delete_selection(self) -> bool:
+        """Remove the selected text; return True if something was removed."""
+        span = self._selection()
+        self.anchor = None
+        if span is None:
+            return False
+        task = self.tasks[self.cur]
+        task["text"] = task["text"][: span[0]] + task["text"][span[1] :]
+        self.pos = span[0]
+        return True
+
+    def select_line(self) -> str:
+        """Select the whole current line (Ctrl+A, double-click)."""
+        if not self.pencil:
+            self.anchor, self.pos = 0, len(self.tasks[self.cur]["text"])
+            self.render()
+        return "break"
+
+    def _set_clipboard(self, text: str) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+
+    def copy(self) -> str:
+        """Copy the selection, or the whole current line if nothing is selected."""
+        text = self.tasks[self.cur]["text"]
+        span = self._selection()
+        if span is not None:
+            text = text[span[0] : span[1]]
+        if text:
+            self._set_clipboard(text)
+        return "break"
+
+    def cut(self) -> str:
+        """Copy like :meth:`copy`, then remove what was copied."""
+        if self.pencil:
+            return "break"
+        if self._selection() is None:
+            self.anchor, self.pos = 0, len(self.tasks[self.cur]["text"])
+        self.copy()
+        self._delete_selection()
+        self.render()
+        self.schedule_save()
+        return "break"
+
+    def copy_all(self) -> None:
+        """Copy every task of this note (with sub-tasks) as plain text."""
+        text = tasks_as_text(self.tasks)
+        if text:
+            self._set_clipboard(text)
+
+    def _add_clipboard_items(self, menu: tk.Menu) -> None:
+        menu.add_command(label="Copier", accelerator="Ctrl+C", command=self.copy)
+        menu.add_command(label="Couper", accelerator="Ctrl+X", command=self.cut)
+        menu.add_command(
+            label="Coller", accelerator="Ctrl+V", command=lambda: self.on_paste(None)
+        )
+        menu.add_command(label="Copier toute la liste", command=self.copy_all)
+        menu.add_separator()
+
     def on_key(self, event: tk.Event) -> str | None:
         key = event.keysym
         if key == "Escape" and self.pencil:
@@ -1055,6 +1186,48 @@ class PostIt:
             return "break"
         if self.pencil:
             return "break"
+        shift = bool(event.state & 0x1)
+        if key in ("Left", "Right", "Home", "End"):
+            size = len(self.tasks[self.cur]["text"])
+            pos = min(self.pos, size)
+            span = self._selection()
+            if shift:
+                if self.anchor is None:
+                    self.anchor = pos
+            else:
+                self.anchor = None
+            if key == "Home":
+                pos = 0
+            elif key == "End":
+                pos = size
+            elif span is not None and not shift:
+                pos = span[0] if key == "Left" else span[1]
+            elif key == "Left":
+                if pos > 0:
+                    pos -= 1
+                elif self.cur > 0 and not shift:
+                    self.cur -= 1
+                    pos = len(self.tasks[self.cur]["text"])
+            elif pos < size:
+                pos += 1
+            elif self.cur < len(self.tasks) - 1 and not shift:
+                self.cur += 1
+                pos = 0
+            self.pos = pos
+            self.render()
+            return "break"
+        if key in ("Up", "Down"):
+            self.anchor = None
+            step = -1 if key == "Up" else 1
+            self.cur = min(len(self.tasks) - 1, max(0, self.cur + step))
+            self.pos = min(self.pos, len(self.tasks[self.cur]["text"]))
+            self.render()
+            return "break"
+
+        typed = event.char if event.char and event.char.isprintable() else ""
+        if key not in ("Return", "KP_Enter", "BackSpace", "Delete") and not typed:
+            return None
+        removed = self._delete_selection()
         task = self.tasks[self.cur]
         text = task["text"]
         pos = min(self.pos, len(text))
@@ -1064,7 +1237,9 @@ class PostIt:
             self.cur += 1
             pos = 0
         elif key == "BackSpace":
-            if pos > 0:
+            if removed:
+                pass
+            elif pos > 0:
                 task["text"] = text[: pos - 1] + text[pos:]
                 pos -= 1
             elif self.cur > 0:
@@ -1078,45 +1253,23 @@ class PostIt:
                     del self.tasks[self.cur]
                 self.cur -= 1
         elif key == "Delete":
-            if pos < len(text):
+            if removed:
+                pass
+            elif pos < len(text):
                 task["text"] = text[:pos] + text[pos + 1 :]
             elif self.cur < len(self.tasks) - 1:
                 task["text"] += self.tasks[self.cur + 1]["text"]
                 task["subtasks"] += self.tasks[self.cur + 1]["subtasks"]
                 del self.tasks[self.cur + 1]
-        elif key == "Left":
-            if pos > 0:
-                pos -= 1
-            elif self.cur > 0:
-                self.cur -= 1
-                pos = len(self.tasks[self.cur]["text"])
-        elif key == "Right":
-            if pos < len(text):
-                pos += 1
-            elif self.cur < len(self.tasks) - 1:
-                self.cur += 1
-                pos = 0
-        elif key == "Up":
-            self.cur = max(0, self.cur - 1)
-            pos = min(pos, len(self.tasks[self.cur]["text"]))
-        elif key == "Down":
-            self.cur = min(len(self.tasks) - 1, self.cur + 1)
-            pos = min(pos, len(self.tasks[self.cur]["text"]))
-        elif key == "Home":
-            pos = 0
-        elif key == "End":
-            pos = len(text)
-        elif event.char and event.char.isprintable():
-            task["text"] = text[:pos] + event.char + text[pos:]
-            pos += len(event.char)
         else:
-            return None
+            task["text"] = text[:pos] + typed + text[pos:]
+            pos += len(typed)
         self.pos = pos
         self.render()
         self.schedule_save()
         return "break"
 
-    def on_paste(self, event: tk.Event) -> str:
+    def on_paste(self, event: tk.Event | None) -> str:
         if self.pencil:
             return "break"
         try:
@@ -1126,6 +1279,7 @@ class PostIt:
         lines = [ln.strip() for ln in clip.splitlines() if ln.strip()]
         if not lines:
             return "break"
+        self._delete_selection()
         task = self.tasks[self.cur]
         text, pos = task["text"], min(self.pos, len(task["text"]))
         tail = text[pos:]
@@ -1221,6 +1375,7 @@ class SubNote(PostIt):
 
     def on_menu(self, event: tk.Event) -> None:
         menu = tk.Menu(self.root, tearoff=0)
+        self._add_clipboard_items(menu)
         menu.add_command(
             label="Effacer les sous-tâches terminées", command=self.clear_done
         )
